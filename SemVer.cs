@@ -168,17 +168,19 @@ public sealed partial class SemVer : IComparable<SemVer>, IEquatable<SemVer>
         return rv;
     }
 
-    [GeneratedRegex("^(?<major>[0-9]+)(\\.(?<minor>[0-9]+))?(\\.(?<build>[0-9]+))?(\\.(?<fix>[0-9]+))?(-(?<suffix>.*))?(\\+(?<buildvars>.*))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled, "en-BE")]
+    [GeneratedRegex("^(?<major>[0-9]+)(\\.(?<minor>[0-9]+))?(\\.(?<build>[0-9]+))?(\\.(?<fix>[0-9]+))?(-(?<suffix>[^+]*))?(\\+(?<buildvars>.*))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled, "en-BE")]
     private static partial Regex VersionRegex();
 
     public SemVer Bump(BumpSpec spec)
     {
+        // A missing component counts as 0, so bumping a part the version does not
+        // spell out ("1.2" + patch) adds it instead of silently changing nothing.
         var bumped = spec.Part switch
         {
             BumpPart.Major => new SemVer(Major + 1, 0, 0, Fix is null ? Fix : 0, Suffix, BuildVariables),
-            BumpPart.Minor => new SemVer(Major, Minor + 1, 0, Fix is null ? Fix : 0, Suffix, BuildVariables),
-            BumpPart.Patch => new SemVer(Major, Minor, Build + 1, Fix is null ? Fix : 0, Suffix, BuildVariables),
-            _ /* Revision */ => new SemVer(Major, Minor, Build, Fix + 1, Suffix, BuildVariables),
+            BumpPart.Minor => new SemVer(Major, (Minor ?? 0) + 1, 0, Fix is null ? Fix : 0, Suffix, BuildVariables),
+            BumpPart.Patch => new SemVer(Major, Minor ?? 0, (Build ?? 0) + 1, Fix is null ? Fix : 0, Suffix, BuildVariables),
+            _ /* Revision */ => new SemVer(Major, Minor ?? 0, Build ?? 0, (Fix ?? 0) + 1, Suffix, BuildVariables),
         };
 
         if (spec.PreReleaseSuffix is null && spec.BuildMetadata is null)
@@ -195,11 +197,13 @@ public sealed partial class SemVer : IComparable<SemVer>, IEquatable<SemVer>
 
     public SemVer Bump(BumpPart part) => Bump(new BumpSpec(part));
 
-    public static BumpPart ParsePart(string? raw) => raw switch
+    /// <summary>Case-insensitive; null for anything that is not a bump part.</summary>
+    public static BumpPart? ParsePart(string? raw) => raw?.ToLowerInvariant() switch
     {
         "major" => BumpPart.Major,
         "minor" => BumpPart.Minor,
         "patch" => BumpPart.Patch,
-        _ => BumpPart.Revision,
+        "revision" => BumpPart.Revision,
+        _ => null,
     };
 }

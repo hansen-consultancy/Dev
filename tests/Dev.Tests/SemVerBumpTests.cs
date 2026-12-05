@@ -45,13 +45,30 @@ public sealed class SemVerBumpTests
         Assert.Equal(expected, result.ToString());
     }
 
-    [Fact]
-    public void Bump_revision_on_three_part_version_is_a_noop()
+    [Theory]
+    [InlineData("1.2.3", BumpPart.Revision, "1.2.3.1")]
+    [InlineData("1.2", BumpPart.Patch, "1.2.1")]
+    [InlineData("1", BumpPart.Minor, "1.1.0")]
+    [InlineData("1", BumpPart.Patch, "1.0.1")]
+    public void Bump_of_an_absent_component_adds_it_instead_of_a_noop(string from, BumpPart part, string expected)
     {
-        // Preserves the existing null-propagating add semantics: bumping revision
-        // when no fix component exists leaves the version unchanged.
-        var result = new SemVer("1.2.3").Bump(BumpPart.Revision);
-        Assert.Equal("1.2.3", result.ToString());
+        Assert.Equal(expected, new SemVer(from).Bump(part).ToString());
+    }
+
+    [Fact]
+    public void Parse_splits_prerelease_suffix_from_build_metadata()
+    {
+        var v = new SemVer("1.2.3-alpha.1+sha.5");
+        Assert.Equal("alpha.1", v.Suffix);
+        Assert.Equal("sha.5", v.BuildVariables);
+        Assert.Equal(new SemVer("1.2.3-alpha.1+other"), v);
+    }
+
+    [Fact]
+    public void Bump_with_build_metadata_replaces_it_after_a_prerelease_suffix()
+    {
+        var result = new SemVer("1.2.3-alpha+sha").Bump(new BumpSpec(BumpPart.Minor, BuildMetadata: "new"));
+        Assert.Equal("1.3.0-alpha+new", result.ToString());
     }
 
     [Fact]
@@ -88,11 +105,20 @@ public sealed class SemVerBumpTests
     [InlineData("minor", BumpPart.Minor)]
     [InlineData("patch", BumpPart.Patch)]
     [InlineData("revision", BumpPart.Revision)]
-    [InlineData("anything-else", BumpPart.Revision)]
-    [InlineData("", BumpPart.Revision)]
-    [InlineData(null, BumpPart.Revision)]
-    public void ParsePart_maps_known_strings_and_falls_through_to_revision(string? raw, BumpPart expected)
+    [InlineData("Major", BumpPart.Major)]
+    [InlineData("PATCH", BumpPart.Patch)]
+    public void ParsePart_maps_known_strings_case_insensitively(string raw, BumpPart expected)
     {
         Assert.Equal(expected, SemVer.ParsePart(raw));
+    }
+
+    [Theory]
+    [InlineData("anything-else")]
+    [InlineData("patc")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void ParsePart_returns_null_for_unknown_parts(string? raw)
+    {
+        Assert.Null(SemVer.ParsePart(raw));
     }
 }

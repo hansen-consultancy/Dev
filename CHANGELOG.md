@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Windows custom commands containing double quotes ran with `\"` instead of `"`, so a quoted `{sln}` path with a space split in two. `cmd.exe` now gets the command line verbatim.
+- `bump` read and rewrote every `<Version>` in a `.csproj`, including `<PackageReference>` children and commented-out tags. Only `<PropertyGroup>` versions outside comments are touched now, and a `$` in the new version is written literally.
+- Version parsing: build metadata after a pre-release suffix (`1.2.3-alpha+sha`) is no longer swallowed into the suffix. Bumping a part the version leaves out (`1.2` + `patch`, `1.2.3` + `revision`) adds it instead of writing the same version. Empty, `*` or overflowing versions are skipped as `malformed_version` instead of becoming `0`.
+- An unknown bump part (`dev bump Major2`) fails with `invalid_bump_part` (exit 2) instead of silently bumping the revision; part names are case-insensitive.
+- In a `+` chain, arguments go to the first command that takes them: `dev b+vc patch` bumps a patch (it bumped minor and handed `patch` to build).
+- `bump`/`bump-commit` fail (non-zero exit, chain stops) when projects have different versions (`multiple_versions`), and `bump-commit` when nothing was bumped (`no_bump`, exit 2) or `git add` fails (`git_add_failed`; nothing is committed or tagged). They used to report success.
+
 ## [1.16.0] - 2026-11-22
 
 ### Added

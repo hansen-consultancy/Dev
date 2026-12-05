@@ -108,6 +108,7 @@ else
     commandInput = "launch";
 
 var commandTokens = commandInput.Split('+').Select(c => c.Trim()).ToArray();
+var argReceiver = CommandCatalog.ArgumentReceiver(commandTokens, configCommands);
 
 for (int i = 0; i < commandTokens.Length; i++)
 {
@@ -116,7 +117,7 @@ for (int i = 0; i < commandTokens.Length; i++)
     if (!jsonMode && commandTokens.Length > 1)
         AnsiConsole.MarkupLine($"[cyan]Executing command {i + 1}/{commandTokens.Length}: {cmd}[/]");
 
-    var commandArgs = i == 0 ? args.Skip(1).ToArray() : Array.Empty<string>();
+    var commandArgs = i == argReceiver ? args.Skip(1).ToArray() : Array.Empty<string>();
     var step = ExecuteCommand(cmd, alias, commandArgs, path, workspace, configCommands, ctx);
     envelope.Steps.Add(step);
 
@@ -299,15 +300,18 @@ static StepResult RunCustomCommand(CommandsConfigEntry cfg, Workspace? workspace
 static StepResult RunBump(Workspace workspace, string[] commandArgs, StepResult step, RunContext ctx)
 {
     var part = commandArgs.Length > 0 ? commandArgs[0] : "minor";
-    var outcome = ExecuteBump(workspace, part, new BumpOptions(), ctx);
+    if (!TryExecuteBump(workspace, part, new BumpOptions(), step, ctx, out var outcome))
+        return step;
     step.Data = new Dictionary<string, object?> { ["part"] = part, ["projects"] = outcome.Projects };
+    ApplyBumpFailure(step, outcome.Git);
     return step;
 }
 
 static StepResult RunBumpCommit(Workspace workspace, string[] commandArgs, StepResult step, RunContext ctx)
 {
     var part = commandArgs.Length > 0 ? commandArgs[0] : "minor";
-    var outcome = ExecuteBump(workspace, part, BumpOptions.CommitAndTag(), ctx);
+    if (!TryExecuteBump(workspace, part, BumpOptions.CommitAndTag(), step, ctx, out var outcome))
+        return step;
 
     var gitInfo = new Dictionary<string, object?>();
     if (outcome.Git.Committed && outcome.Git.Tag is not null)
@@ -325,31 +329,62 @@ static StepResult RunBumpCommit(Workspace workspace, string[] commandArgs, StepR
             gitInfo["commitExitCode"] = outcome.Git.CommitExit;
             gitInfo["tagExitCode"] = outcome.Git.TagExit;
             gitInfo["message"] = outcome.Git.Message;
-            step.Status = "failed";
-            step.ExitCode = 1;
-            step.Error = new StepError
-            {
-                Code = outcome.Git.Reason,
-                Message = outcome.Git.Reason == "git_commit_failed" ? "git commit failed" : "git tag failed",
-                Detail = new Dictionary<string, object?>
-                {
-                    ["commitExitCode"] = outcome.Git.CommitExit,
-                    ["tagExitCode"] = outcome.Git.TagExit,
-                    ["stderrTail"] = outcome.Git.StderrTail,
-                    ["stdoutTail"] = outcome.Git.StdoutTail,
-                },
-            };
         }
     }
 
     step.Data = new Dictionary<string, object?> { ["part"] = part, ["projects"] = outcome.Projects, ["git"] = gitInfo };
+    ApplyBumpFailure(step, outcome.Git);
     return step;
 }
 
-static BumpOutcome ExecuteBump(Workspace workspace, string part, BumpOptions options, RunContext ctx)
+static bool TryExecuteBump(Workspace workspace, string part, BumpOptions options, StepResult step, RunContext ctx, out BumpOutcome outcome)
 {
+    outcome = null!;
+    if (SemVer.ParsePart(part) is not { } bumpPart)
+    {
+        var message = $"Unknown bump part '{part}'. Use major, minor, patch or revision.";
+        ctx.Log($"[red]{message.EscapeMarkup()}[/]");
+        step.Status = "failed";
+        step.ExitCode = 2;
+        step.Error = new StepError { Code = "invalid_bump_part", Message = message };
+        return false;
+    }
     var pipeline = new BumpPipeline(new CsprojVersionFile(), new ProcessGitPort(Runner, ctx), ctx.Log);
-    return pipeline.Execute(new BumpPlan(workspace.EnumerateBumpTargets(), new BumpSpec(SemVer.ParsePart(part)), options));
+    outcome = pipeline.Execute(new BumpPlan(workspace.EnumerateBumpTargets(), new BumpSpec(bumpPart), options));
+    return true;
+}
+
+// Turns a pipeline abort or git failure into a failed step, so a chain stops and
+// the exit code is non-zero. A null reason (success, or a plain bump) leaves it ok.
+static void ApplyBumpFailure(StepResult step, GitOutcome git)
+{
+    var (exitCode, message) = git.Reason switch
+    {
+        "multiple_versions" => (1, "Projects have different versions; nothing was bumped. Bump them separately."),
+        "no_bump" => (2, "No project version found to bump."),
+        "git_add_failed" => (1, "git add failed; nothing was committed or tagged."),
+        "git_commit_failed" => (1, "git commit failed"),
+        "git_tag_failed" => (1, "git tag failed"),
+        _ => (0, (string?)null),
+    };
+    if (message is null) return;
+
+    step.Status = "failed";
+    step.ExitCode = exitCode;
+    step.Error = new StepError
+    {
+        Code = git.Reason!,
+        Message = message,
+        Detail = git.Reason!.StartsWith("git_", StringComparison.Ordinal)
+            ? new Dictionary<string, object?>
+            {
+                ["commitExitCode"] = git.CommitExit,
+                ["tagExitCode"] = git.TagExit,
+                ["stderrTail"] = git.StderrTail,
+                ["stdoutTail"] = git.StdoutTail,
+            }
+            : null,
+    };
 }
 
 static StepResult RunBuild(BuildTarget buildTarget, StepResult step, RunContext ctx)

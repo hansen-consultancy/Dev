@@ -27,17 +27,16 @@ public sealed class ProcSpecTests
     {
         var spec = ProcSpec.Shell("docker run --rm hello-world");
 
-        Assert.Empty(spec.Arguments);
-        Assert.NotNull(spec.ArgList);
-
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
             Assert.Equal("cmd.exe", spec.FileName);
-            Assert.Equal(new[] { "/S", "/C", "docker run --rm hello-world" }, spec.ArgList);
+            Assert.Equal("/S /C \"docker run --rm hello-world\"", spec.Arguments);
+            Assert.Null(spec.ArgList);
             Assert.Equal("cmd", spec.DisplayShell);
         }
         else
         {
+            Assert.Empty(spec.Arguments);
             Assert.Equal("bash", spec.FileName);
             Assert.Equal(new[] { "-c", "docker run --rm hello-world" }, spec.ArgList);
             Assert.Equal("bash", spec.DisplayShell);
@@ -47,18 +46,33 @@ public sealed class ProcSpecTests
     }
 
     [Fact]
-    public void Shell_passes_command_line_verbatim_through_argument_list()
+    public void Shell_passes_command_line_verbatim_to_the_interpreter()
     {
-        // Hardens against quote-escape injection: a command line containing
-        // double quotes or shell metacharacters must be delivered to the
-        // interpreter as a single argv element, not embedded in a quoted wrapper.
-        var malicious = "echo \"hi\"; rm -rf $(pwd)";
+        // The (trusted) command line reaches the shell unaltered: as one argv
+        // element for bash, inside cmd's /S outer quotes on Windows.
+        var body = "echo \"hi\"; rm -rf $(pwd)";
 
-        var spec = ProcSpec.Shell(malicious);
+        var spec = ProcSpec.Shell(body);
 
-        Assert.NotNull(spec.ArgList);
-        Assert.Equal(malicious, spec.ArgList![spec.ArgList.Count - 1]);
-        Assert.Empty(spec.Arguments);
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            Assert.Equal($"/S /C \"{body}\"", spec.Arguments);
+        else
+            Assert.Equal(body, spec.ArgList![spec.ArgList.Count - 1]);
+    }
+
+    [Fact]
+    public void Shell_delivers_inner_double_quotes_to_the_interpreter_intact()
+    {
+        // Real process run: the shell must see the author's quotes as quotes, so a
+        // quoted path with a space stays one argument. On Windows, ArgumentList
+        // escaped them as \" which cmd.exe passes through literally.
+        var spec = ProcSpec.Shell("echo \"a b\"");
+
+        var result = new RealProcessRunner().Run(spec, new RunContext { JsonMode = true });
+
+        Assert.True(result.Ok);
+        var expected = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "\"a b\"" : "a b";
+        Assert.Equal(expected, Assert.Single(result.StdoutTail));
     }
 
     [Fact]
