@@ -148,6 +148,32 @@ public sealed class BumpPipelineTests
     }
 
     [Fact]
+    public void Add_failure_skips_commit_and_tag()
+    {
+        var files = new InMemoryProjectVersionFile();
+        files.SetVersion("a.csproj", "1.0.0");
+        files.SetVersion("b.csproj", "1.0.0");
+        var git = new FakeGitPort { NextAdd = (128, new[] { "add err" }, Array.Empty<string>()) };
+        var pipeline = new BumpPipeline(files, git);
+
+        var outcome = pipeline.Execute(new BumpPlan(
+            new[]
+            {
+                new BumpTarget("a.csproj", "a", true, null),
+                new BumpTarget("b.csproj", "b", true, null),
+            },
+            new BumpSpec(BumpPart.Patch),
+            BumpOptions.CommitAndTag()));
+
+        Assert.False(outcome.Git.Committed);
+        Assert.Equal("git_add_failed", outcome.Git.Reason);
+        Assert.Equal(new[] { "add err" }, outcome.Git.StderrTail);
+        Assert.Equal(new[] { "a.csproj" }, git.AddCalls); // stops staging after the first failure
+        Assert.Empty(git.CommitCalls);
+        Assert.Empty(git.TagCalls);
+    }
+
+    [Fact]
     public void Tag_failure_when_commit_succeeds_reports_git_tag_failed_with_committed_true()
     {
         var files = new InMemoryProjectVersionFile();
@@ -318,10 +344,13 @@ internal sealed class FakeGitPort : IGitPort
     public (int Exit, string[] Stderr, string[] Stdout) NextTag { get; set; }
         = (0, Array.Empty<string>(), Array.Empty<string>());
 
+    public (int Exit, string[] Stderr, string[] Stdout) NextAdd { get; set; }
+        = (0, Array.Empty<string>(), Array.Empty<string>());
+
     public (int Exit, string[] Stderr, string[] Stdout) Add(string path)
     {
         AddCalls.Add(path);
-        return (0, Array.Empty<string>(), Array.Empty<string>());
+        return NextAdd;
     }
 
     public (int Exit, string[] Stderr, string[] Stdout) Commit(string message)

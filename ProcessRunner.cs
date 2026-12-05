@@ -27,9 +27,13 @@ internal readonly record struct ProcSpec(
                args.Count == 0 ? file : $"{file} {string.Join(' ', args)}",
                tail, args);
 
+    // cmd.exe does not parse argv: with /S it strips the first and last quote of its
+    // raw command line and runs the rest verbatim. ArgumentList would escape inner
+    // quotes as \", which cmd passes through literally, so Windows gets a raw string.
+    // bash parses argv normally, so it keeps the ArgumentList form.
     public static ProcSpec Shell(string commandLine, int tail = 50)
         => RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-            ? new("cmd.exe", string.Empty, "cmd", commandLine, tail, new[] { "/S", "/C", commandLine })
+            ? new("cmd.exe", $"/S /C \"{commandLine}\"", "cmd", commandLine, tail)
             : new("bash", string.Empty, "bash", commandLine, tail, new[] { "-c", commandLine });
 }
 

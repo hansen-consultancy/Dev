@@ -56,6 +56,24 @@ internal static class CommandCatalog
     public static (string Command, string? Alias) Resolve(string input) =>
         Aliases.TryGetValue(input, out var command) ? (command, input) : (input, null);
 
+    // Which step of a '+' chain receives the command-line arguments: the first one
+    // whose (alias- and config-resolved) builtin takes arguments, so `dev b+vc patch`
+    // bumps a patch instead of handing "patch" to build. Falls back to the first
+    // step, which keeps a lone command or an all-argless chain as before.
+    public static int ArgumentReceiver(IReadOnlyList<string> tokens, IReadOnlyList<CommandsConfigEntry>? config)
+    {
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var name = Resolve(tokens[i]).Command;
+            var builtin = config is null
+                ? name
+                : config.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))?.BuiltIn;
+            if (builtin is not null && Find(builtin)?.ArgSyntax is not null)
+                return i;
+        }
+        return 0;
+    }
+
     // Returns the single nearest candidate to a mistyped command — the closest
     // near-miss by case-insensitive Levenshtein distance — or null when nothing
     // is close enough to be a confident "did you mean". A match is only offered

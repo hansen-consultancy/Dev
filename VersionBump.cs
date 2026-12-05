@@ -23,30 +23,66 @@ internal sealed partial class CsprojVersionFile : IProjectVersionFile
         if (!File.Exists(projectPath))
             return new ProjectVersionRead(projectPath, false, null, null, "not_found");
 
-        var csproj = File.ReadAllText(projectPath);
-        var match = VersionTagRegex().Match(csproj);
-        if (!match.Success)
+        return Parse(projectPath, File.ReadAllText(projectPath));
+    }
+
+    public void Write(string projectPath, SemVer newVersion) =>
+        File.WriteAllText(projectPath, Rewrite(File.ReadAllText(projectPath), newVersion));
+
+    internal static ProjectVersionRead Parse(string projectPath, string csproj)
+    {
+        var tags = ProjectVersionTags(csproj);
+        if (tags.Count == 0)
             return new ProjectVersionRead(projectPath, true, null, null, "no_version_tag");
 
-        var raw = match.Groups["version"].Value;
+        var raw = tags[0].Value;
         try
         {
-            return new ProjectVersionRead(projectPath, true, raw, new SemVer(raw), null);
+            var version = new SemVer(raw);
+            // An empty or "*" <Version> parses as IsAny; bumping it would write "0".
+            return version.IsAny
+                ? new ProjectVersionRead(projectPath, true, raw, null, "malformed_version")
+                : new ProjectVersionRead(projectPath, true, raw, version, null);
         }
-        catch (FormatException)
+        catch (Exception ex) when (ex is FormatException or OverflowException)
         {
             return new ProjectVersionRead(projectPath, true, raw, null, "malformed_version");
         }
     }
 
-    public void Write(string projectPath, SemVer newVersion)
+    // Replaces every project <Version> value (see ProjectVersionTags) and nothing else.
+    internal static string Rewrite(string csproj, SemVer newVersion)
     {
-        var csproj = File.ReadAllText(projectPath);
-        csproj = VersionTagRegex().Replace(csproj, $"<Version>{newVersion}</Version>");
-        File.WriteAllText(projectPath, csproj);
+        var text = newVersion.ToString();
+        foreach (var tag in ProjectVersionTags(csproj).OrderByDescending(t => t.Index))
+            csproj = string.Concat(csproj.AsSpan(0, tag.Index), text, csproj.AsSpan(tag.Index + tag.Length));
+        return csproj;
     }
 
-    [GeneratedRegex("<Version>(?<version>.*)</Version>")]
+    // The project's own version: <Version> elements directly in a <PropertyGroup>,
+    // outside XML comments. A <PackageReference><Version> child or a commented-out
+    // tag is not the project version. Comments are blanked to spaces so the
+    // offsets returned still index into the original text.
+    private static List<(int Index, int Length, string Value)> ProjectVersionTags(string csproj)
+    {
+        var masked = XmlCommentRegex().Replace(csproj, m => new string(' ', m.Length));
+        var tags = new List<(int, int, string)>();
+        foreach (Match group in PropertyGroupRegex().Matches(masked))
+            foreach (Match tag in VersionTagRegex().Matches(group.Value))
+            {
+                var value = tag.Groups["version"];
+                tags.Add((group.Index + value.Index, value.Length, value.Value));
+            }
+        return tags;
+    }
+
+    [GeneratedRegex("<!--.*?-->", RegexOptions.Singleline)]
+    private static partial Regex XmlCommentRegex();
+
+    [GeneratedRegex(@"<PropertyGroup\b[^>]*>.*?</PropertyGroup>", RegexOptions.Singleline)]
+    private static partial Regex PropertyGroupRegex();
+
+    [GeneratedRegex("<Version>(?<version>[^<]*)</Version>")]
     private static partial Regex VersionTagRegex();
 }
 
@@ -162,6 +198,7 @@ internal sealed class BumpPipeline
 
         // Phase 3: apply (write + stage). Safe now — invariant holds.
         var results = new List<ProjectBumpResult>(planned.Count);
+        (int Exit, string[] Stderr, string[] Stdout)? failedAdd = null;
         foreach (var p in planned)
         {
             if (p.Bumped is null)
@@ -174,9 +211,18 @@ internal sealed class BumpPipeline
             if (!plan.Options.DryRun)
                 _files.Write(p.Cand.Path, p.Bumped);
             results.Add(new ProjectBumpResult(p.Cand.Path, p.Read.RawVersion, bumpedStr, true, null));
-            if (plan.Options.StageChanges && !plan.Options.DryRun)
-                _git.Add(p.Cand.Path);
+            if (plan.Options.StageChanges && !plan.Options.DryRun && failedAdd is null)
+            {
+                var add = _git.Add(p.Cand.Path);
+                if (add.Exit != 0) failedAdd = add;
+            }
         }
+
+        // An unstaged bump must not be committed: the commit would carry whatever
+        // else is staged, without the version change, and the tag would follow it.
+        if (failedAdd is { } fa)
+            return new BumpOutcome(results, new GitOutcome(false, null, "git_add_failed",
+                StderrTail: fa.Stderr, StdoutTail: fa.Stdout));
 
         return new BumpOutcome(results, ResolveGit(plan, newVersions));
     }
